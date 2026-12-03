@@ -4,8 +4,10 @@
 // posts, all from one X account, each of the form
 // https://x.com/<handle>/status/<id>, with no repeated post id; copies it to
 // the output directory; and reads the copy back to confirm it matches the
-// source byte for byte. Any problem prints an error and exits 1; on success
-// it prints one confirmation line and exits 0.
+// source byte for byte. Validation collects every problem it finds and
+// reports them all together instead of stopping at the first one; on
+// success it prints one line per post (number, account, id summary) plus a
+// confirmation line, and exits 0.
 // Node 22, standard library only, no network, no files outside the repository.
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,8 +19,22 @@ const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const POST_URL =
   /^https:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/([A-Za-z0-9_]+)\/status\/(\d+)$/;
 
+// Validation problems found so far. Unlike the read/write steps below,
+// which cannot continue when they fail, validation keeps going so that a
+// single run reports every problem in POSTS.json at once.
+const errors: string[] = [];
+
 function fail(message: string): never {
   console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+// Print every collected validation error and exit 1.
+function reportErrors(): never {
+  for (const message of errors) {
+    console.error(`error: ${message}`);
+  }
+  console.error(`${errors.length} validation error${errors.length === 1 ? '' : 's'} found`);
   process.exit(1);
 }
 
@@ -38,38 +54,47 @@ try {
 }
 
 if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-  fail('POSTS.json must be a JSON object with a "posts" array');
+  errors.push('POSTS.json must be a JSON object with a "posts" array');
+  reportErrors();
 }
 const posts = (parsed as { posts?: unknown }).posts;
 if (!Array.isArray(posts)) {
-  fail('POSTS.json must contain a "posts" array');
+  errors.push('POSTS.json must contain a "posts" array');
+  reportErrors();
 }
 if (posts.length < 1 || posts.length > 4) {
-  fail(`POSTS.json must name 1 to 4 posts, found ${posts.length}`);
+  errors.push(`POSTS.json must name 1 to 4 posts, found ${posts.length}`);
 }
 
 let handle: string | null = null;
 const seenIds = new Set<string>();
+const postIds: string[] = [];
 for (const post of posts) {
   if (typeof post !== 'string') {
-    fail('every entry of "posts" must be a string URL');
+    errors.push('every entry of "posts" must be a string URL');
+    continue;
   }
   const match = POST_URL.exec(post);
   if (!match) {
-    fail(`not a valid post URL: ${post}`);
+    errors.push(`not a valid post URL: ${post}`);
+    continue;
   }
   if (handle === null) {
     handle = match[1];
   } else if (match[1] !== handle) {
-    fail(`all posts must come from one X account, found ${match[1]} and ${handle}`);
+    errors.push(`all posts must come from one X account, found ${match[1]} and ${handle}`);
   }
   // A post named twice, in any form of its address, is read once by the
   // house, so refuse a repeated id here instead of handing in a list
   // shorter than it looks.
   if (seenIds.has(match[2])) {
-    fail(`duplicate post id: ${match[2]}`);
+    errors.push(`duplicate post id: ${match[2]}`);
   }
   seenIds.add(match[2]);
+  postIds.push(match[2]);
+}
+if (errors.length > 0) {
+  reportErrors();
 }
 
 mkdirSync(OUTPUT_DIR, { recursive: true });
@@ -90,4 +115,9 @@ if (!copied!.equals(raw!)) {
   fail('copied POSTS.json does not match the source byte for byte');
 }
 
+for (let i = 0; i < postIds.length; i++) {
+  const id = postIds[i];
+  const summary = `${id.slice(0, 6)}...${id.slice(-4)}`;
+  console.log(`post ${i + 1}/${postIds.length}: @${handle} id ${summary}`);
+}
 console.log(`POSTS.json OK: ${posts.length} posts from @${handle}, copied to ${outputPath}`);
